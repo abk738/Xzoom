@@ -12,6 +12,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.AlarmClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -37,6 +38,8 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final String CHAT_URL = "http://127.0.0.1:11434/api/chat";
@@ -48,6 +51,10 @@ public class MainActivity extends Activity {
             + "/notes - list notes\n"
             + "/del NUMBER - delete a note\n"
             + "/remind MINUTES TEXT - notify you later\n"
+            + "/alarm 7:30 - set a clock alarm\n"
+            + "/timer 10 minutes - start a timer\n"
+            + "You can also type: set alarm for 7:30, timer for 5 minutes, "
+            + "remind me in 10 minutes to call mum, open youtube.\n"
             + "/translate LANG TEXT - translate text\n"
             + "/write REQUEST - draft a message\n"
             + "/open APP - open an installed app\n"
@@ -211,6 +218,12 @@ public class MainActivity extends Activity {
             case "/remind":
                 remind(arg);
                 break;
+            case "/alarm":
+                if (!tryNatural("set alarm for " + arg)) say("Use: /alarm 7:30");
+                break;
+            case "/timer":
+                if (!tryNatural("set timer for " + arg)) say("Use: /timer 10 minutes");
+                break;
             case "/translate":
                 int s2 = arg.indexOf(' ');
                 if (s2 < 0) { say("Use: /translate Dutch good morning"); break; }
@@ -239,10 +252,76 @@ public class MainActivity extends Activity {
             default:
                 if (line.startsWith("/")) {
                     say("Unknown command. Type /help");
-                } else {
+                } else if (!tryNatural(line)) {
                     ask(line, true);
                 }
         }
+    }
+
+    private static Matcher match(String regex, String s) {
+        return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(s);
+    }
+
+    /** Handles plain-English phone actions. Returns true if the line was handled. */
+    private boolean tryNatural(String line) {
+        String s = line.trim();
+        String low = s.toLowerCase(Locale.ROOT);
+        Matcher m;
+
+        m = match("^(?:please )?remind me (?:in )?(\\d+)\\s*(minutes?|mins?|hours?|hrs?)\\s*(?:to |that |about )?(.+)$", s);
+        if (m.find()) {
+            int n = Integer.parseInt(m.group(1));
+            if (m.group(2).toLowerCase(Locale.ROOT).startsWith("h")) n *= 60;
+            remind(n + " " + m.group(3).trim());
+            return true;
+        }
+
+        if (low.matches("^(?:please )?(?:set|start|make|create|add)\\b.*\\btimer\\b.*")) {
+            m = match("(\\d+)\\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)", s);
+            if (!m.find()) { say("Tell me how long, e.g. timer for 10 minutes."); return true; }
+            int secs = Integer.parseInt(m.group(1));
+            String u = m.group(2).toLowerCase(Locale.ROOT);
+            if (u.startsWith("m")) secs *= 60;
+            else if (u.startsWith("h")) secs *= 3600;
+            try {
+                startActivity(new Intent(AlarmClock.ACTION_SET_TIMER)
+                        .putExtra(AlarmClock.EXTRA_LENGTH, secs)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+                say("Timer started for " + m.group(1) + " " + m.group(2) + ".");
+            } catch (Exception e) {
+                say("No clock app could start the timer.");
+            }
+            return true;
+        }
+
+        if (low.matches("^(?:please )?(?:(?:set|make|create|add)\\b.*\\balarm\\b|wake me\\b).*")) {
+            m = match("(\\d{1,2})(?:[:.](\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?)?", s);
+            if (!m.find()) { say("Tell me the time, e.g. set alarm for 7:30."); return true; }
+            int h = Integer.parseInt(m.group(1));
+            int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+            String ap = m.group(3) == null ? "" : m.group(3).toLowerCase(Locale.ROOT);
+            if (ap.startsWith("p") && h < 12) h += 12;
+            if (ap.startsWith("a") && h == 12) h = 0;
+            if (h > 23 || min > 59) { say("That time is not valid."); return true; }
+            try {
+                startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
+                        .putExtra(AlarmClock.EXTRA_HOUR, h)
+                        .putExtra(AlarmClock.EXTRA_MINUTES, min)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+                say(String.format(Locale.US, "Alarm set for %02d:%02d.", h, min));
+            } catch (Exception e) {
+                say("No clock app could set the alarm.");
+            }
+            return true;
+        }
+
+        m = match("^(?:please )?(?:open|launch)\\s+(.+)$", s);
+        if (m.find()) { openApp(m.group(1).trim()); return true; }
+
+        m = match("^(?:take a note|add a note|note)[:,]?\\s+(.+)$", s);
+        if (m.find()) { handle("/note " + m.group(1).trim()); return true; }
+
+        return false;
     }
 
     private String model() {
